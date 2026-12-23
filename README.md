@@ -8,6 +8,45 @@
 
 ---
 
+## 架構與連線流程
+
+```mermaid
+flowchart LR
+    subgraph Client["客戶端裝置"]
+        C["v2rayN / Clash (Mihomo) / Shadowrocket"]
+    end
+
+    subgraph DNS["Cloudflare DNS (灰雲 DNS-Only)"]
+        CF["A 紀錄: DDNS_DOMAIN -> 公網 IP"]
+    end
+
+    subgraph Network["辦公室 / 目標網路"]
+        R["路由器 Port Forwarding (TCP REALITY_PORT)"]
+        subgraph Host["Ubuntu / Debian / Raspberry Pi"]
+            X["Xray-core (VLESS + XTLS-Vision + REALITY + BBR)"]
+            CLI["xray-users CLI (管理 UUID / 匯出設定)"]
+            DDNS["cf-ddns.timer (每 5 分鐘執行 cf-ddns-update.sh)"]
+        end
+    end
+
+    subgraph Targets["外部網路"]
+        SNI["偽裝目標 SNI (如 aws.amazon.com:443)"]
+        INET["目標網站 / 網際網路 (direct)"]
+        BLK["封鎖 (geoip:private / bittorrent)"]
+    end
+
+    C -- "1. 查詢網域 IP" --> CF
+    C -- "2. VLESS + REALITY 連線" --> R
+    R -- "3. 埠轉發至內網主機" --> X
+    X -- "合法使用者流量" --> INET
+    X -- "內網 IP / BT 流量" --> BLK
+    X -- "未授權 / 主動探測流量 (偽裝轉發)" --> SNI
+    CLI -. "讀寫 config.json 與 reality.meta" .-> X
+    DDNS -. "定期檢查公網 IP 並透過 API 更新" .-> CF
+```
+
+---
+
 ## 檔案清單
 
 | 檔案 | 說明 |
