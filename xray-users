@@ -28,9 +28,31 @@ require_files() {
     echo "ERROR: $CONFIG_PATH not found." >&2
     exit 1
   fi
+  if [[ ! -r "$CONFIG_PATH" ]]; then
+    echo "ERROR: Cannot read $CONFIG_PATH (permission denied). Run with sudo." >&2
+    exit 1
+  fi
   if [[ ! -f "$META_PATH" ]]; then
     echo "ERROR: $META_PATH not found." >&2
     exit 1
+  fi
+}
+
+chown_xray_config() {
+  local target="$1"
+  local svc_user svc_group
+  svc_user="$(systemctl show -p User --value xray 2>/dev/null || true)"
+  svc_group="$(systemctl show -p Group --value xray 2>/dev/null || true)"
+  if [[ -z "$svc_group" && -n "$svc_user" ]]; then
+    svc_group="$(id -gn "$svc_user" 2>/dev/null || true)"
+  fi
+  chmod 640 "$target"
+  if [[ -n "$svc_group" ]] && getent group "$svc_group" >/dev/null 2>&1; then
+    chown "root:${svc_group}" "$target"
+  elif getent group nogroup >/dev/null 2>&1; then
+    chown root:nogroup "$target"
+  else
+    chown root:root "$target"
   fi
 }
 
@@ -72,7 +94,9 @@ cmd_export() {
   source "$META_PATH"
   local prefix="${REALITY_NODE_PREFIX:-REALITY}"
   local node_name="${prefix}-${label}"
-  local uri="vless://${uuid}@${REALITY_DOMAIN}:${REALITY_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${REALITY_PUBLIC_KEY}&sid=${REALITY_SHORT_ID}&type=tcp#${node_name}"
+  local encoded_name
+  encoded_name="$(jq -rn --arg s "$node_name" '$s|@uri')"
+  local uri="vless://${uuid}@${REALITY_DOMAIN}:${REALITY_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${REALITY_PUBLIC_KEY}&sid=${REALITY_SHORT_ID}&type=tcp#${encoded_name}"
 
   echo "============================================================"
   echo "User:   ${email}"
@@ -96,7 +120,7 @@ cmd_export() {
   type: vless
   server: ${REALITY_DOMAIN}
   port: ${REALITY_PORT}
-  uuid: ${uuid}
+  uuid: "${uuid}"
   network: tcp
   tls: true
   udp: true
@@ -104,8 +128,8 @@ cmd_export() {
   servername: ${REALITY_SNI}
   client-fingerprint: chrome
   reality-opts:
-    public-key: ${REALITY_PUBLIC_KEY}
-    short-id: ${REALITY_SHORT_ID}
+    public-key: "${REALITY_PUBLIC_KEY}"
+    short-id: "${REALITY_SHORT_ID}"
 EOF
   echo
 }
@@ -157,6 +181,11 @@ dns:
   fallback:
     - https://1.1.1.1/dns-query
     - https://8.8.8.8/dns-query
+  fallback-filter:
+    geoip: true
+    geoip-code: CN
+    ipcidr:
+      - 240.0.0.0/4
 
 proxies:
   - name: "${node_name}"
@@ -200,6 +229,10 @@ cmd_export_all() {
 cmd_add() {
   require_root
   require_files
+  if [[ ! "$1" =~ ^[A-Za-z0-9._@-]+$ ]]; then
+    echo "ERROR: Invalid username '$1' (allowed: letters, digits, . _ @ -)." >&2
+    exit 1
+  fi
   local email
   email="$(normalize_email "$1")"
 
@@ -214,7 +247,7 @@ cmd_add() {
   uuid="$(/usr/local/bin/xray uuid)"
 
   local tmp
-  tmp="$(mktemp)"
+  tmp="$(mktemp /usr/local/etc/xray/.config.json.XXXXXX)"
   jq --arg id "$uuid" --arg e "$email" \
     '(.inbounds[] | select(.tag=="vless-reality") | .settings.clients) += [{"id": $id, "flow": "xtls-rprx-vision", "email": $e}]' \
     "$CONFIG_PATH" > "$tmp"
@@ -225,8 +258,7 @@ cmd_add() {
     exit 1
   fi
 
-  chmod 640 "$tmp"
-  chown root:xray "$tmp" 2>/dev/null || chown root:nogroup "$tmp" 2>/dev/null || chown root:root "$tmp"
+  chown_xray_config "$tmp"
   mv "$tmp" "$CONFIG_PATH"
   systemctl restart xray
 
@@ -249,7 +281,7 @@ cmd_remove() {
   fi
 
   local tmp
-  tmp="$(mktemp)"
+  tmp="$(mktemp /usr/local/etc/xray/.config.json.XXXXXX)"
   jq --arg e "$email" \
     '(.inbounds[] | select(.tag=="vless-reality") | .settings.clients) |= map(select(.email != $e))' \
     "$CONFIG_PATH" > "$tmp"
@@ -260,8 +292,7 @@ cmd_remove() {
     exit 1
   fi
 
-  chmod 640 "$tmp"
-  chown root:xray "$tmp" 2>/dev/null || chown root:nogroup "$tmp" 2>/dev/null || chown root:root "$tmp"
+  chown_xray_config "$tmp"
   mv "$tmp" "$CONFIG_PATH"
   systemctl restart xray
 

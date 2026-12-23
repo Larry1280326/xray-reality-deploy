@@ -19,6 +19,41 @@ INITIAL_USER="${INITIAL_USER:-larry}"
 NODE_PREFIX="${NODE_PREFIX:-OFFICE-REALITY}"
 ENABLE_CF_DDNS="${ENABLE_CF_DDNS:-true}"
 
+if [[ "$DDNS_DOMAIN" == "office.yourdomain.com" || "$DDNS_DOMAIN" == *"yourdomain.com"* ]]; then
+  echo "ERROR: Please update DDNS_DOMAIN in ${SCRIPT_DIR}/config.env before running install.sh." >&2
+  exit 1
+fi
+if [[ ! "$REALITY_PORT" =~ ^[0-9]+$ ]] || (( REALITY_PORT < 1 || REALITY_PORT > 65535 )); then
+  echo "ERROR: Invalid REALITY_PORT '${REALITY_PORT}' in config.env (must be 1-65535)." >&2
+  exit 1
+fi
+if [[ ! "$INITIAL_USER" =~ ^[A-Za-z0-9._@-]+$ ]]; then
+  echo "ERROR: Invalid INITIAL_USER '${INITIAL_USER}' (allowed: letters, digits, . _ @ -)." >&2
+  exit 1
+fi
+if [[ "$ENABLE_CF_DDNS" != "true" && "$ENABLE_CF_DDNS" != "false" ]]; then
+  echo "ERROR: ENABLE_CF_DDNS must be 'true' or 'false' (got: '${ENABLE_CF_DDNS}')." >&2
+  exit 1
+fi
+
+chown_xray_config() {
+  local target="$1"
+  local svc_user svc_group
+  svc_user="$(systemctl show -p User --value xray 2>/dev/null || true)"
+  svc_group="$(systemctl show -p Group --value xray 2>/dev/null || true)"
+  if [[ -z "$svc_group" && -n "$svc_user" ]]; then
+    svc_group="$(id -gn "$svc_user" 2>/dev/null || true)"
+  fi
+  chmod 640 "$target"
+  if [[ -n "$svc_group" ]] && getent group "$svc_group" >/dev/null 2>&1; then
+    chown "root:${svc_group}" "$target"
+  elif getent group nogroup >/dev/null 2>&1; then
+    chown root:nogroup "$target"
+  else
+    chown root:root "$target"
+  fi
+}
+
 echo "=== [1/6] Installing required packages (curl, jq, openssl, unzip, qrencode) ==="
 MISSING_PKGS=()
 for cmd in curl jq openssl unzip qrencode; do
@@ -32,9 +67,11 @@ fi
 echo "=== [2/6] Enabling TCP BBR & socket buffer tuning ==="
 modprobe tcp_bbr 2>/dev/null || true
 install -m 644 "${SCRIPT_DIR}/99-xray-bbr.conf" /etc/sysctl.d/99-xray-bbr.conf
-sysctl --system >/dev/null
+if ! sysctl -p /etc/sysctl.d/99-xray-bbr.conf >/dev/null 2>&1; then
+  echo "WARNING: Some sysctl parameters in 99-xray-bbr.conf could not be applied." >&2
+fi
 echo "Active qdisc / congestion control / MTU probing:"
-sysctl net.core.default_qdisc net.ipv4.tcp_congestion_control net.ipv4.tcp_mtu_probing
+sysctl net.core.default_qdisc net.ipv4.tcp_congestion_control net.ipv4.tcp_mtu_probing 2>/dev/null || true
 
 echo "=== [3/6] Installing official Xray-core ==="
 if [[ ! -x /usr/local/bin/xray ]]; then
@@ -148,8 +185,7 @@ EOF
   }
 }
 EOF
-  chmod 640 /usr/local/etc/xray/config.json
-  chown root:xray /usr/local/etc/xray/config.json 2>/dev/null || chown root:nogroup /usr/local/etc/xray/config.json 2>/dev/null || chown root:root /usr/local/etc/xray/config.json
+  chown_xray_config /usr/local/etc/xray/config.json
 else
   echo "Existing /usr/local/etc/xray/reality.meta found — preserving existing keys and config.json."
 fi
@@ -192,8 +228,11 @@ if command -v ufw >/dev/null 2>&1; then
 fi
 
 echo
-echo "=== DONE! Initial client config for '${INITIAL_USER}' ==="
-/usr/local/bin/xray-users export "${INITIAL_USER}"
+echo "=== DONE! Client config for '${INITIAL_USER}' ==="
+if ! /usr/local/bin/xray-users export "${INITIAL_USER}"; then
+  echo "Note: Existing config was preserved and user '${INITIAL_USER}' was not found."
+  echo "Run 'sudo xray-users list' to see configured users."
+fi
 
 if [[ "${ENABLE_CF_DDNS}" == "true" ]]; then
   echo "=== NEXT STEP: Enable Cloudflare DDNS ==="

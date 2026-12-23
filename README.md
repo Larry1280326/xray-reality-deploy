@@ -178,4 +178,6 @@ sudo xray-users remove alice
 | Cloudflare 連不上 | 確認 Cloudflare DNS 紀錄為 **DNS Only（灰雲）**，REALITY 不可經過 Cloudflare Proxy（橘雲）。 |
 | 握手失敗 / 斷線 | 檢查兩端系統時間是否同步（`timedatectl status`），並查看 Xray 日誌：`sudo journalctl -u xray -n 30 --no-pager`。 |
 | 服務是否運行中 | `systemctl status xray cf-ddns.timer` |
+| 強制重新同步 DDNS | `sudo rm -f /var/lib/cf-ddns/last_ip && sudo systemctl start cf-ddns.service` |
+| 無法存取伺服器內網 IP | 預設路由封鎖 `geoip:private` 以保護內網安全；如需存取內網請手動調整 `/usr/local/etc/xray/config.json`。 |
 | 想重新產生所有金鑰 | 備份後刪除 `/usr/local/etc/xray/reality.meta` 與 `/usr/local/etc/xray/config.json`，再重新執行 `sudo bash install.sh`。 |
