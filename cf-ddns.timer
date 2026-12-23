@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Cloudflare DDNS updater every 5 minutes
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=5min
+Unit=cf-ddns.service
+
+[Install]
+WantedBy=timers.target

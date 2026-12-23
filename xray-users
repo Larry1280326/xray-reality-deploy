@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONFIG_PATH="/usr/local/etc/xray/config.json"
+META_PATH="/usr/local/etc/xray/reality.meta"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  xray-users list                  List all configured VLESS users
+  xray-users add <name>            Add a new user UUID, reload Xray, and export client config
+  xray-users remove <name>         Remove a user by name and reload Xray
+  xray-users export <name>         Print vless:// URI, QR code, and Clash/Mihomo YAML for <name>
+  xray-users clash-profile <name>  Print a complete, ready-to-import Clash/Mihomo YAML profile
+  xray-users export-all            Export client configs for all users
+EOF
+}
+
+require_root() {
+  if [[ "${EUID}" -ne 0 ]]; then
+    echo "ERROR: This action requires root. Run with sudo." >&2
+    exit 1
+  fi
+}
+
+require_files() {
+  if [[ ! -f "$CONFIG_PATH" ]]; then
+    echo "ERROR: $CONFIG_PATH not found." >&2
+    exit 1
+  fi
+  if [[ ! -f "$META_PATH" ]]; then
+    echo "ERROR: $META_PATH not found." >&2
+    exit 1
+  fi
+}
+
+normalize_email() {
+  local name="$1"
+  if [[ "$name" == *@* ]]; then
+    echo "$name"
+  else
+    echo "${name}@vless"
+  fi
+}
+
+short_label() {
+  local email="$1"
+  echo "${email%@*}"
+}
+
+cmd_list() {
+  require_files
+  echo "Configured VLESS+REALITY users:"
+  jq -r '.inbounds[] | select(.tag=="vless-reality") | .settings.clients[] | "  - \(.email)\t\(.id)"' "$CONFIG_PATH"
+}
+
+cmd_export() {
+  require_files
+  local email
+  email="$(normalize_email "$1")"
+  local label
+  label="$(short_label "$email")"
+
+  local uuid
+  uuid="$(jq -r --arg e "$email" '.inbounds[] | select(.tag=="vless-reality") | .settings.clients[] | select(.email==$e) | .id' "$CONFIG_PATH")"
+  if [[ -z "$uuid" ]]; then
+    echo "ERROR: User '$email' not found in $CONFIG_PATH" >&2
+    exit 1
+  fi
+
+  # shellcheck disable=SC1090
+  source "$META_PATH"
+  local prefix="${REALITY_NODE_PREFIX:-REALITY}"
+  local node_name="${prefix}-${label}"
+  local uri="vless://${uuid}@${REALITY_DOMAIN}:${REALITY_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${REALITY_PUBLIC_KEY}&sid=${REALITY_SHORT_ID}&type=tcp#${node_name}"
+
+  echo "============================================================"
+  echo "User:   ${email}"
+  echo "UUID:   ${uuid}"
+  echo "Server: ${REALITY_DOMAIN}:${REALITY_PORT}"
+  echo "============================================================"
+  echo
+  echo "[1] Shadowrocket / v2rayN (vless:// URI):"
+  echo "${uri}"
+  echo
+
+  if command -v qrencode >/dev/null 2>&1; then
+    echo "[2] QR Code:"
+    qrencode -t ANSIUTF8 "$uri"
+    echo
+  fi
+
+  echo "[3] Clash (Mihomo / Clash Verge Rev) YAML proxy snippet:"
+  cat <<EOF
+- name: "${node_name}"
+  type: vless
+  server: ${REALITY_DOMAIN}
+  port: ${REALITY_PORT}
+  uuid: ${uuid}
+  network: tcp
+  tls: true
+  udp: true
+  flow: xtls-rprx-vision
+  servername: ${REALITY_SNI}
+  client-fingerprint: chrome
+  reality-opts:
+    public-key: ${REALITY_PUBLIC_KEY}
+    short-id: ${REALITY_SHORT_ID}
+EOF
+  echo
+}
+
+cmd_clash_profile() {
+  require_files
+  local email
+  email="$(normalize_email "$1")"
+  local label
+  label="$(short_label "$email")"
+
+  local uuid
+  uuid="$(jq -r --arg e "$email" '.inbounds[] | select(.tag=="vless-reality") | .settings.clients[] | select(.email==$e) | .id' "$CONFIG_PATH")"
+  if [[ -z "$uuid" ]]; then
+    echo "ERROR: User '$email' not found in $CONFIG_PATH" >&2
+    exit 1
+  fi
+
+  # shellcheck disable=SC1090
+  source "$META_PATH"
+  local prefix="${REALITY_NODE_PREFIX:-REALITY}"
+  local node_name="${prefix}-${label}"
+  local direct_rule=""
+  if [[ ! "${REALITY_DOMAIN}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    direct_rule="  - DOMAIN,${REALITY_DOMAIN},DIRECT"$'\n'
+  fi
+
+  cat <<EOF
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: false
+unified-delay: true
+
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  proxy-server-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  fallback:
+    - https://1.1.1.1/dns-query
+    - https://8.8.8.8/dns-query
+
+proxies:
+  - name: "${node_name}"
+    type: vless
+    server: ${REALITY_DOMAIN}
+    port: ${REALITY_PORT}
+    uuid: "${uuid}"
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: ${REALITY_SNI}
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: "${REALITY_PUBLIC_KEY}"
+      short-id: "${REALITY_SHORT_ID}"
+
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "${node_name}"
+      - DIRECT
+
+rules:
+${direct_rule}  - GEOIP,LAN,DIRECT
+  - GEOIP,CN,DIRECT
+  - MATCH,PROXY
+EOF
+}
+
+cmd_export_all() {
+  require_files
+  local emails
+  mapfile -t emails < <(jq -r '.inbounds[] | select(.tag=="vless-reality") | .settings.clients[].email' "$CONFIG_PATH")
+  for email in "${emails[@]}"; do
+    cmd_export "$email"
+  done
+}
+
+cmd_add() {
+  require_root
+  require_files
+  local email
+  email="$(normalize_email "$1")"
+
+  local existing
+  existing="$(jq -r --arg e "$email" '.inbounds[] | select(.tag=="vless-reality") | .settings.clients[] | select(.email==$e) | .id' "$CONFIG_PATH")"
+  if [[ -n "$existing" ]]; then
+    echo "ERROR: User '$email' already exists ($existing)." >&2
+    exit 1
+  fi
+
+  local uuid
+  uuid="$(/usr/local/bin/xray uuid)"
+
+  local tmp
+  tmp="$(mktemp)"
+  jq --arg id "$uuid" --arg e "$email" \
+    '(.inbounds[] | select(.tag=="vless-reality") | .settings.clients) += [{"id": $id, "flow": "xtls-rprx-vision", "email": $e}]' \
+    "$CONFIG_PATH" > "$tmp"
+
+  if ! /usr/local/bin/xray run -test -config "$tmp" >/dev/null; then
+    rm -f "$tmp"
+    echo "ERROR: Config validation failed; no changes applied." >&2
+    exit 1
+  fi
+
+  chmod 640 "$tmp"
+  chown root:xray "$tmp" 2>/dev/null || chown root:nogroup "$tmp" 2>/dev/null || chown root:root "$tmp"
+  mv "$tmp" "$CONFIG_PATH"
+  systemctl restart xray
+
+  echo "Added user '$email' ($uuid) and restarted xray."
+  echo
+  cmd_export "$email"
+}
+
+cmd_remove() {
+  require_root
+  require_files
+  local email
+  email="$(normalize_email "$1")"
+
+  local existing
+  existing="$(jq -r --arg e "$email" '.inbounds[] | select(.tag=="vless-reality") | .settings.clients[] | select(.email==$e) | .id' "$CONFIG_PATH")"
+  if [[ -z "$existing" ]]; then
+    echo "ERROR: User '$email' not found." >&2
+    exit 1
+  fi
+
+  local tmp
+  tmp="$(mktemp)"
+  jq --arg e "$email" \
+    '(.inbounds[] | select(.tag=="vless-reality") | .settings.clients) |= map(select(.email != $e))' \
+    "$CONFIG_PATH" > "$tmp"
+
+  if ! /usr/local/bin/xray run -test -config "$tmp" >/dev/null; then
+    rm -f "$tmp"
+    echo "ERROR: Config validation failed; no changes applied." >&2
+    exit 1
+  fi
+
+  chmod 640 "$tmp"
+  chown root:xray "$tmp" 2>/dev/null || chown root:nogroup "$tmp" 2>/dev/null || chown root:root "$tmp"
+  mv "$tmp" "$CONFIG_PATH"
+  systemctl restart xray
+
+  echo "Removed user '$email' and restarted xray."
+}
+
+main() {
+  local subcmd="${1:-}"
+  case "$subcmd" in
+    list)
+      cmd_list
+      ;;
+    add)
+      [[ $# -eq 2 ]] || { usage; exit 1; }
+      cmd_add "$2"
+      ;;
+    remove|rm)
+      [[ $# -eq 2 ]] || { usage; exit 1; }
+      cmd_remove "$2"
+      ;;
+    export)
+      [[ $# -eq 2 ]] || { usage; exit 1; }
+      cmd_export "$2"
+      ;;
+    clash-profile)
+      [[ $# -eq 2 ]] || { usage; exit 1; }
+      cmd_clash_profile "$2"
+      ;;
+    export-all)
+      cmd_export_all
+      ;;
+    *)
+      usage
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"

@@ -1,0 +1,9 @@
+[Unit]
+Description=Update Cloudflare DNS-only A record for VLESS+REALITY
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/cf-ddns/env
+ExecStart=/usr/local/bin/cf-ddns-update.sh
