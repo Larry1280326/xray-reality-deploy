@@ -206,6 +206,13 @@ sudo xray-users remove alice
    printf '[Resolve]\nFallbackDNS=1.1.1.1 8.8.8.8\n' | sudo tee /etc/systemd/resolved.conf.d/fallback-dns.conf
    sudo systemctl restart systemd-resolved
    ```
+4. **保護 SD 卡（減少日誌寫入磨損）**：`cf-ddns.timer` 每 5 分鐘會寫入一次 `systemd-journald` 日誌。建議將日誌改存於記憶體（RAM）並限制大小，避免長期頻繁寫入損耗 SD 卡（重開機後舊日誌會清空）：
+   ```bash
+   sudo mkdir -p /etc/systemd/journald.conf.d
+   printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=50M\n' | sudo tee /etc/systemd/journald.conf.d/50-volatile.conf
+   sudo systemctl restart systemd-journald
+   ```
+   > 若希望重開機後仍保留日誌，可改用 `Storage=persistent` 搭配 `SystemMaxUse=100M`。
 
 ---
 
