@@ -130,6 +130,7 @@ cmd_export() {
   reality-opts:
     public-key: "${REALITY_PUBLIC_KEY}"
     short-id: "${REALITY_SHORT_ID}"
+    support-x25519mlkem768: true
 EOF
   echo
 }
@@ -153,8 +154,10 @@ cmd_clash_profile() {
   local prefix="${REALITY_NODE_PREFIX:-REALITY}"
   local node_name="${prefix}-${label}"
   local direct_rule=""
+  local fake_ip_domain_filter=""
   if [[ ! "${REALITY_DOMAIN}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
     direct_rule="  - DOMAIN,${REALITY_DOMAIN},DIRECT"$'\n'
+    fake_ip_domain_filter="    - \"${REALITY_DOMAIN}\""$'\n'
   fi
 
   cat <<EOF
@@ -167,25 +170,24 @@ unified-delay: true
 
 dns:
   enable: true
+  ipv6: false
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
-  default-nameserver:
+  fake-ip-filter:
+    - "*.lan"
+    - "*.local"
+${fake_ip_domain_filter}  default-nameserver:
     - 223.5.5.5
     - 119.29.29.29
   proxy-server-nameserver:
     - 223.5.5.5
     - 119.29.29.29
+  direct-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
   nameserver:
     - 223.5.5.5
     - 119.29.29.29
-  fallback:
-    - https://1.1.1.1/dns-query
-    - https://8.8.8.8/dns-query
-  fallback-filter:
-    geoip: true
-    geoip-code: CN
-    ipcidr:
-      - 240.0.0.0/4
 
 proxies:
   - name: "${node_name}"
@@ -202,6 +204,7 @@ proxies:
     reality-opts:
       public-key: "${REALITY_PUBLIC_KEY}"
       short-id: "${REALITY_SHORT_ID}"
+      support-x25519mlkem768: true
 
 proxy-groups:
   - name: "PROXY"

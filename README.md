@@ -73,16 +73,15 @@ flowchart LR
 
 ## 快速安裝步驟
 
-### 步驟 1：解壓縮檔案
-將 `vless-reality-deploy.zip` 傳到目標機器（辦公室主機或樹莓派）後解壓：
+### 步驟 1：取得部署腳本
+在目標機器（辦公室主機或樹莓派）直接複製本倉庫：
 
 ```bash
-# 若精簡版系統未預裝 unzip，先執行：
-sudo apt-get update && sudo apt-get install -y unzip
-
-unzip vless-reality-deploy.zip
-cd vless-reality-deploy
+git clone https://github.com/Larry1280326/xray-reality-deploy.git
+cd xray-reality-deploy
 ```
+
+*(若使用 ZIP 壓縮檔，則先執行 `sudo apt-get update && sudo apt-get install -y unzip && unzip vless-reality-deploy.zip && cd vless-reality-deploy`。)*
 
 ### 步驟 2：修改 `config.env`
 編輯設定檔，填入辦公室（或目標節點）的專屬參數：
@@ -95,6 +94,7 @@ nano config.env
 ```bash
 DDNS_DOMAIN="office.yourdomain.com"   # 辦公室專用子網域，或直接填固定公網 IP
 REALITY_SNI="aws.amazon.com"          # 偽裝目標 SNI（預設即可）
+REALITY_MIN_CLIENT_VER="1.0.0"        # 最低客戶端版本（保持非零值以相容 Mihomo/Clash）
 REALITY_PORT="443"                    # 監聽埠號（若 443 被佔用可改 8443 等）
 INITIAL_USER="larry"                  # 初始使用者名稱
 NODE_PREFIX="OFFICE-REALITY"          # 節點名稱前綴（方便與家裡節點區分）
@@ -177,8 +177,9 @@ sudo xray-users remove alice
 3. 打開 **v2rayN**，在主畫面直接按 **`Ctrl + V`** 匯入。
 4. 選中節點按 `Enter` 設為活動伺服器、按 `Ctrl + R` 測試真連接延遲，並在底部開啟「自動配置系統代理」或「啟用 Tun」。
 
-### 2. Clash（Clash Verge Rev / Clash Nyanpasu / Clash Mi / CMFA）
+### 2. Clash（Clash Verge Rev / Clash Nyanpasu / Clash Mi / Clash Plus / CMFA）
 > **注意**：原版 Clash 不支援 VLESS + REALITY，必須使用 **Mihomo（Clash.Meta）核心** 的客戶端。
+> 本套件已在伺服器端預設設定 `minClientVer: "1.0.0"`，並在 `xray-users` 匯出的 YAML 中自動啟用 `support-x25519mlkem768: true`，完整相容 **Xray v26.7.11+ / v26.9.8+** 的版本檢查與後量子 REALITY 握手。
 
 1. 在伺服器產生完整設定檔：
    ```bash
@@ -206,6 +207,13 @@ sudo xray-users remove alice
    printf '[Resolve]\nFallbackDNS=1.1.1.1 8.8.8.8\n' | sudo tee /etc/systemd/resolved.conf.d/fallback-dns.conf
    sudo systemctl restart systemd-resolved
    ```
+4. **保護 SD 卡（減少日誌寫入磨損）**：`cf-ddns.timer` 每 5 分鐘會寫入一次 `systemd-journald` 日誌。建議將日誌改存於記憶體（RAM）並限制大小，避免長期頻繁寫入損耗 SD 卡（重開機後舊日誌會清空）：
+   ```bash
+   sudo mkdir -p /etc/systemd/journald.conf.d
+   printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=50M\n' | sudo tee /etc/systemd/journald.conf.d/50-volatile.conf
+   sudo systemctl restart systemd-journald
+   ```
+   > 若希望重開機後仍保留日誌，可改用 `Storage=persistent` 搭配 `SystemMaxUse=100M`。
 
 ---
 
@@ -216,6 +224,7 @@ sudo xray-users remove alice
 | 無法連上（超時） | 確認路由器已設定 TCP `REALITY_PORT` 埠轉發、本機防火牆已放行、且辦公室線路有公網 IPv4（非 CGNAT）。 |
 | Cloudflare 連不上 | 確認 Cloudflare DNS 紀錄為 **DNS Only（灰雲）**，REALITY 不可經過 Cloudflare Proxy（橘雲）。 |
 | 握手失敗 / 斷線 | 檢查兩端系統時間是否同步（`timedatectl status`），並查看 Xray 日誌：`sudo journalctl -u xray -n 30 --no-pager`。 |
+| Clash / Mihomo 報 `REALITY authentication failed` 或連上後全部 `timeout` | Xray `v26.7.11+` 預設要求客戶端版本 `>= 26.3.27`，且 `v26.9.8+` 要求後量子握手 `X25519MLKEM768`。<br>1. 確認伺服器 `/usr/local/etc/xray/config.json` 的 `realitySettings` 有設非零的 `"minClientVer": "1.0.0"`（設為 `""` / `"0"` / `"0.0.0"` 無效）。<br>2. 確認客戶端 YAML 的 `reality-opts` 包含 `support-x25519mlkem768: true` 並使用新版 Mihomo 核心。<br>3. 若使用較舊 App（內建 Mihomo 不支援 `support-x25519mlkem768`），可改用 Xray 核心客戶端（v2rayN / Shadowrocket / V2Box），或將伺服器 Xray 降版至 `v26.6.27`。 |
 | 服務是否運行中 | `systemctl status xray cf-ddns.timer` |
 | 強制重新同步 DDNS | `sudo rm -f /var/lib/cf-ddns/last_ip && sudo systemctl start cf-ddns.service` |
 | 無法存取伺服器內網 IP | 預設路由封鎖 `geoip:private` 以保護內網安全；如需存取內網請手動調整 `/usr/local/etc/xray/config.json`。 |

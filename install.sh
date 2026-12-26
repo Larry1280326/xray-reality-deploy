@@ -14,6 +14,7 @@ fi
 
 DDNS_DOMAIN="${DDNS_DOMAIN:?Please set DDNS_DOMAIN in config.env}"
 REALITY_SNI="${REALITY_SNI:-aws.amazon.com}"
+REALITY_MIN_CLIENT_VER="${REALITY_MIN_CLIENT_VER:-1.0.0}"
 REALITY_PORT="${REALITY_PORT:-443}"
 INITIAL_USER="${INITIAL_USER:-larry}"
 NODE_PREFIX="${NODE_PREFIX:-OFFICE-REALITY}"
@@ -21,6 +22,10 @@ ENABLE_CF_DDNS="${ENABLE_CF_DDNS:-true}"
 
 if [[ "$DDNS_DOMAIN" == "office.yourdomain.com" || "$DDNS_DOMAIN" == *"yourdomain.com"* ]]; then
   echo "ERROR: Please update DDNS_DOMAIN in ${SCRIPT_DIR}/config.env before running install.sh." >&2
+  exit 1
+fi
+if [[ ! "$REALITY_MIN_CLIENT_VER" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || [[ "$REALITY_MIN_CLIENT_VER" =~ ^0(\.0){0,2}$ ]]; then
+  echo "ERROR: Invalid REALITY_MIN_CLIENT_VER '${REALITY_MIN_CLIENT_VER}' (must be a non-zero version like 1.0.0; 0/0.0.0 triggers Xray's strict default)." >&2
   exit 1
 fi
 if [[ ! "$REALITY_PORT" =~ ^[0-9]+$ ]] || (( REALITY_PORT < 1 || REALITY_PORT > 65535 )); then
@@ -138,6 +143,7 @@ EOF
             "${REALITY_SNI}"
           ],
           "privateKey": "${PRIV_KEY}",
+          "minClientVer": "${REALITY_MIN_CLIENT_VER}",
           "shortIds": [
             "${SHORT_ID}"
           ]
